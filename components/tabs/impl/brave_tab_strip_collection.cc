@@ -104,6 +104,31 @@ void BraveTabStripCollection::AddTabCollectionAtPosition(
                                                  position);
 }
 
+void BraveTabStripCollection::InsertTabCollectionAt(
+    std::unique_ptr<TabCollection> collection,
+    int index,
+    bool pinned,
+    std::optional<tab_groups::TabGroupId> parent_group) {
+  if (delegate_ && delegate_->ShouldHandleTabManipulation()) {
+    delegate_->InsertTabCollectionAt(std::move(collection), index, pinned,
+                                     parent_group);
+    return;
+  }
+
+  TabStripCollection::InsertTabCollectionAt(std::move(collection), index, pinned,
+                                            parent_group);
+}
+
+void BraveTabStripCollection::InsertTabCollectionAt(
+    std::unique_ptr<TabCollection> collection,
+    int index,
+    bool pinned,
+    std::optional<tab_groups::TabGroupId> parent_group,
+    base::PassKey<BraveTabStripCollectionDelegate> pass_key) {
+  TabStripCollection::InsertTabCollectionAt(std::move(collection), index, pinned,
+                                            parent_group);
+}
+
 std::unique_ptr<TabGroupTabCollection>
 BraveTabStripCollection::PopDetachedGroupCollectionForDelegate(
     tab_groups::TabGroupId group_id,

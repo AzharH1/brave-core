@@ -86,6 +86,140 @@ void BraveTreeTabStripCollectionDelegate::AddTabRecursive(
           });
 }
 
+void BraveTreeTabStripCollectionDelegate::InsertTabCollectionAt(
+    std::unique_ptr<tabs::TabCollection> collection,
+    int index,
+    bool pinned,
+    std::optional<tab_groups::TabGroupId> parent_group) {
+  // This method is called when moving a entire collection from another window
+  // into this window. In this case, we should check if we should wrap the
+  // group or split collection with a tree node.
+  if (pinned || parent_group.has_value()) {
+    // * If a collection is pinned, we don't support tree mode.
+    // * if a collection is in a group, the collection should be a direct child
+    // of the group.
+    CHECK_EQ(collection->type(), tabs::TabCollection::Type::SPLIT);
+    collection_->InsertTabCollectionAt(std::move(collection), index, pinned,
+                                       parent_group, GetPassKey());
+    return;
+  }
+
+  if (collection->type() == tabs::TabCollection::Type::SPLIT) {
+    auto split_unique = std::unique_ptr<tabs::SplitTabCollection>(
+        static_cast<tabs::SplitTabCollection*>(collection.release()));
+    WrapCollectionInTreeNodeAndInsert(std::move(split_unique), index, pinned,
+                                      parent_group);
+  } else if (collection->type() == tabs::TabCollection::Type::GROUP) {
+    auto group_unique = std::unique_ptr<tabs::TabGroupTabCollection>(
+        static_cast<tabs::TabGroupTabCollection*>(collection.release()));
+    WrapCollectionInTreeNodeAndInsert(std::move(group_unique), index, pinned,
+                                      parent_group);
+  } else {
+    NOTREACHED();
+  }
+}
+
+void BraveTreeTabStripCollectionDelegate::InsertTreeNodeWrapperAt(
+    std::unique_ptr<tabs::TreeTabNodeTabCollection> wrapper,
+    int index,
+    bool pinned,
+    std::optional<tab_groups::TabGroupId> parent_group) {
+  CHECK(tree_tab_model_);
+  tabs::TreeTabNodeTabCollection* tree_node = wrapper.get();
+  collection_->InsertTabCollectionAt(std::move(wrapper), index, pinned,
+                                     parent_group, GetPassKey());
+  tree_tab_model_->AddTreeTabNode(tree_node->node());
+}
+
+void BraveTreeTabStripCollectionDelegate::WrapCollectionInTreeNodeAndInsert(
+    std::unique_ptr<tabs::SplitTabCollection> collection,
+    int index,
+    bool pinned,
+    std::optional<tab_groups::TabGroupId> parent_group) {
+  auto wrapper = std::make_unique<tabs::TreeTabNodeTabCollection>(
+      tree_tab::TreeTabNodeId::GenerateNew(), std::move(collection),
+      base::BindRepeating(&TreeTabModel::RemoveTreeTabNode, tree_tab_model_),
+      base::BindRepeating(&TreeTabModel::OnTreeTabNodeMoved, tree_tab_model_));
+  InsertTreeNodeWrapperAt(std::move(wrapper), index, pinned, parent_group);
+}
+
+void BraveTreeTabStripCollectionDelegate::WrapCollectionInTreeNodeAndInsert(
+    std::unique_ptr<tabs::TabGroupTabCollection> collection,
+    int index,
+    bool pinned,
+    std::optional<tab_groups::TabGroupId> parent_group) {
+  auto wrapper = std::make_unique<tabs::TreeTabNodeTabCollection>(
+      tree_tab::TreeTabNodeId::GenerateNew(), std::move(collection),
+      base::BindRepeating(&TreeTabModel::RemoveTreeTabNode, tree_tab_model_),
+      base::BindRepeating(&TreeTabModel::OnTreeTabNodeMoved, tree_tab_model_));
+  InsertTreeNodeWrapperAt(std::move(wrapper), index, pinned, parent_group);
+}
+
+std::unique_ptr<tabs::SplitTabCollection>
+BraveTreeTabStripCollectionDelegate::UnwrapTreeNodeForCollection(
+    tabs::SplitTabCollection* collection) {
+  CHECK(collection);
+  CHECK(collection->GetParentCollection() &&
+        collection->GetParentCollection()->type() ==
+            tabs::TabCollection::Type::TREE_NODE);
+
+  auto* wrapper = static_cast<tabs::TreeTabNodeTabCollection*>(
+      collection->GetParentCollection());
+
+  tree_tab_model_->RemoveTreeTabNode(wrapper->node().id());
+
+  MoveChildrenOfTreeTabNodeToParent(wrapper);
+
+  auto owned_split_collection = wrapper->MaybeRemoveCollection(parent);
+
+  auto* owner = wrapper->GetParentCollection();
+  std::ignore = owner->MaybeRemoveCollection(wrapper);
+
+  return owned_split_collection;
+}
+
+tabs::TabCollection*
+BraveTreeTabStripCollectionDelegate::GetParentCollectionSkippingSplit(
+    tabs::TabInterface* tab) const {
+  tabs::TabCollection* parent =
+      collection_->GetParentCollection(tab, GetPassKey());
+  if (parent->type() == tabs::TabCollection::Type::SPLIT) {
+    parent = parent->GetParentCollection();
+  }
+  return parent;
+}
+
+base::flat_set<tab_groups::TabGroupId>
+BraveTreeTabStripCollectionDelegate::GetMovingGroups(
+    const std::vector<tabs::TabInterface*>& moving_tabs,
+    std::optional<tab_groups::TabGroupId> new_group_id,
+    bool new_pinned_state,
+    const tabs::TabCollection::TypeEnumSet& retain_collection_types) const {
+  base::flat_set<tab_groups::TabGroupId> moving_groups;
+  if (!new_group_id && !new_pinned_state &&
+      retain_collection_types.Has(tabs::TabCollection::Type::GROUP)) {
+    base::flat_map<tab_groups::TabGroupId, std::vector<tabs::TabInterface*>>
+        moving_tabs_by_group;
+    for (auto* tab : moving_tabs) {
+      if (auto group = tab->GetGroup()) {
+        moving_tabs_by_group[group.value()].push_back(tab);
+      }
+    }
+
+    for (auto& [group_id, group_tabs] : moving_tabs_by_group) {
+      auto* group_collection = collection_->GetTabGroupCollection(group_id);
+      if (group_collection &&
+          group_collection->TabCountRecursive() == group_tabs.size() &&
+          std::ranges::all_of(group_tabs, [group_collection](auto* tab) {
+            return group_collection->GetIndexOfTabRecursive(tab).has_value();
+          })) {
+        moving_groups.insert(group_id);
+      }
+    }
+  }
+  return moving_groups;
+}
+
 base::expected<void, std::unique_ptr<tabs::TabInterface>>
 BraveTreeTabStripCollectionDelegate::TryAddTabToSameTreeAsOpener(
     std::unique_ptr<tabs::TabInterface> tab,
@@ -348,12 +482,15 @@ void BraveTreeTabStripCollectionDelegate::MoveTabsRecursive(
     return;
   }
 
+  base::flat_set<tab_groups::TabGroupId> moving_groups = GetMovingGroups(
+      moving_tabs, new_group_id, new_pinned_state, retain_collection_types);
+
   // Move out of group: tabs are in a TabGroupTabCollection. Only when not
   // moving into another group (no new_group_id). Note that the indices could
   // be from multiple groups or including non-grouped tabs.
-  if (!new_group_id.has_value() &&
+  if (!new_group_id.has_value() && moving_groups.empty() &&
       std::ranges::any_of(moving_tabs, [this](auto* tab) {
-        return collection_->GetParentCollection(tab, GetPassKey())->type() ==
+        return GetParentCollectionSkippingSplit(tab)->type() ==
                tabs::TabCollection::Type::GROUP;
       })) {
     MoveTabsOutOfGroup(moving_tabs, destination_index, new_pinned_state);
@@ -408,15 +545,25 @@ void BraveTreeTabStripCollectionDelegate::MoveTabsRecursive(
   // Remove the moving tab first from the original parent.
   std::vector<std::unique_ptr<tabs::TabCollection>>
       unique_moving_tab_collections;
-  base::flat_map<split_tabs::SplitTabId, std::vector<tabs::TabInterface*>>
-      split_tabs;
+  base::flat_set<split_tabs::SplitTabId> moved_splits;
+  base::flat_set<tab_groups::TabGroupId> moved_groups;
   for (auto* moving_tab : base::Reversed(moving_tabs)) {
     if (auto split_id = moving_tab->GetSplit()) {
-      split_tabs[split_id.value()].push_back(moving_tab);
-      if (split_tabs[split_id.value()].size() < 2) {
-        // Split tabs should be moving together.
+      if (moved_splits.contains(split_id.value())) {
+        // We already moved the split.
         continue;
       }
+      moved_splits.insert(split_id.value());
+    }
+
+    if (auto group = moving_tab->GetGroup();
+        group && moving_groups.contains(group.value())) {
+      if (moved_groups.contains(group.value())) {
+        // We already moved the entire group.
+        continue;
+      }
+
+      moved_groups.insert(group.value());
     }
 
     auto* moving_tab_tree_node = GetParentTreeNodeCollectionOfTab(moving_tab);
@@ -429,7 +576,7 @@ void BraveTreeTabStripCollectionDelegate::MoveTabsRecursive(
   }
 
   if (original_parent_collection) {
-    for (auto& moving_tab : base::Reversed(unique_moving_tab_collections)) {
+    for (auto& moving_tab : unique_moving_tab_collections) {
       original_parent_collection->AddCollection(
           std::move(moving_tab), *original_index_in_original_parent);
     }
@@ -488,7 +635,8 @@ void BraveTreeTabStripCollectionDelegate::AttachDetachedGroupCollection(
       tree_node_for_position = parent;
       break;
     }
-    if (parent->type() == tabs::TabCollection::Type::GROUP) {
+    if (parent->type() == tabs::TabCollection::Type::GROUP ||
+        parent->type() == tabs::TabCollection::Type::SPLIT) {
       tree_node_for_position = parent->GetParentCollection();
       CHECK(tree_node_for_position && tree_node_for_position->type() ==
                                           tabs::TabCollection::Type::TREE_NODE);
@@ -524,7 +672,7 @@ void BraveTreeTabStripCollectionDelegate::AttachDetachedGroupCollection(
 void BraveTreeTabStripCollectionDelegate::MoveTabsIntoGroup(
     const std::vector<tabs::TabInterface*>& moving_tabs,
     size_t destination_index,
-    tab_groups::TabGroupId new_group_id) const {
+    tab_groups::TabGroupId new_group_id) {
   tabs::TabGroupTabCollection* group_collection =
       collection_->GetTabGroupCollection(new_group_id);
 
@@ -555,16 +703,52 @@ void BraveTreeTabStripCollectionDelegate::MoveTabsIntoGroup(
 
   // Unwrap tabs from tree nodes or remove from other groups, then add to
   // target group.
-  std::vector<std::unique_ptr<tabs::TabInterface>> owned_tabs;
+  std::vector<std::variant<std::unique_ptr<tabs::TabInterface>,
+                           std::unique_ptr<tabs::TabCollection>>>
+      owned_tabs;
+  base::flat_map<split_tabs::SplitTabId, std::vector<tabs::TabInterface*>>
+      split_tabs;
+
   for (tabs::TabInterface* tab : moving_tabs) {
     tabs::TabCollection* parent =
         collection_->GetParentCollection(tab, GetPassKey());
-    CHECK_NE(parent, group_collection);
+    if (parent == group_collection) {
+      // The tab has been already inserted at the target group during
+      // drag-and-drop. But in order to reorder the tabs, we need to remove it
+      // from the group and add it back.
+      auto owned_tab = group_collection->MaybeRemoveTab(tab);
+      owned_tabs.push_back(std::move(owned_tab));
+      continue;
+    }
 
     if (parent->type() == tabs::TabCollection::Type::GROUP) {
       // Tab in another group (move from group A to group B); detach and add.
       std::unique_ptr<tabs::TabInterface> owned_tab = DetachTabOutOfGroup(tab);
       owned_tabs.push_back(std::move(owned_tab));
+      continue;
+    }
+
+    if (parent->type() == tabs::TabCollection::Type::SPLIT) {
+      split_tabs[tab->GetSplit().value()].push_back(tab);
+      if (split_tabs[tab->GetSplit().value()].size() < 2) {
+        // Split tabs should be moving together.
+        continue;
+      }
+
+      if (parent->GetParentCollection()->type() ==
+          tabs::TabCollection::Type::TREE_NODE) {
+        owned_tabs.push_back(UnwrapTreeNodeForCollection(
+            static_cast<tabs::SplitTabCollection*>(parent)));
+
+      } else if (parent->GetParentCollection()->type() ==
+                 tabs::TabCollection::Type::GROUP) {
+        // The split is moving inside a group via drag-and-drop.
+        auto owned_split_collection =
+            parent->GetParentCollection()->MaybeRemoveCollection(parent);
+        owned_tabs.push_back(std::move(owned_split_collection));
+      } else {
+        NOTREACHED();
+      }
       continue;
     }
 
@@ -588,13 +772,36 @@ void BraveTreeTabStripCollectionDelegate::MoveTabsIntoGroup(
 
   // Attach to the target group
   for (auto& tab : owned_tabs) {
-    auto* tag_ptr = tab.get();
-    group_collection->AddTab(std::move(tab), index_in_group++);
-    CHECK(tag_ptr->GetGroup().has_value());
-    CHECK_EQ(tag_ptr->GetGroup().value(), group_collection->GetTabGroupId());
-    auto* parent = collection_->GetParentCollection(tag_ptr, GetPassKey());
-    CHECK_EQ(parent->type(), tabs::TabCollection::Type::GROUP);
-    CHECK_EQ(parent, group_collection);
+    tabs::TabCollection* new_parent = nullptr;
+    std::visit(absl::Overload{
+                   [&](std::unique_ptr<tabs::TabInterface>&& tab) {
+                     auto* tab_ptr = tab.get();
+                     group_collection->AddTab(std::move(tab), index_in_group++);
+                     CHECK(tab_ptr->GetGroup().has_value());
+                     CHECK_EQ(tab_ptr->GetGroup().value(),
+                              group_collection->GetTabGroupId());
+                     new_parent = collection_->GetParentCollection(
+                         tab_ptr, GetPassKey());
+                   },
+                   [&](std::unique_ptr<tabs::TabCollection>&& collection) {
+                     auto* collection_ptr = collection.get();
+                     group_collection->AddCollection(std::move(collection),
+                                                     index_in_group++);
+                     CHECK_EQ(collection_ptr->type(),
+                              tabs::TabCollection::Type::SPLIT);
+                     auto tabs = collection_ptr->GetTabsRecursive();
+                     CHECK_EQ(tabs.size(), 2u);
+                     CHECK_EQ(tabs[0]->GetGroup().value(),
+                              group_collection->GetTabGroupId());
+                     CHECK_EQ(tabs[1]->GetGroup().value(),
+                              group_collection->GetTabGroupId());
+                     new_parent = collection_ptr->GetParentCollection();
+                   },
+               },
+               std::move(tab));
+
+    CHECK_EQ(new_parent->type(), tabs::TabCollection::Type::GROUP);
+    CHECK_EQ(new_parent, group_collection);
   }
 }
 
@@ -611,37 +818,43 @@ BraveTreeTabStripCollectionDelegate::DetachTabOutOfGroup(
   CHECK(owned_tab);
 
   if (group_collection->TabCountRecursive() == 0) {
-    tabs::TabCollection* group_parent = group_collection->GetParentCollection();
-    const bool group_was_wrapped_in_tree_node =
-        group_parent &&
-        group_parent->type() == tabs::TabCollection::Type::TREE_NODE;
-    if (group_was_wrapped_in_tree_node) {
-      auto* wrapper =
-          static_cast<tabs::TreeTabNodeTabCollection*>(group_parent);
-      MoveChildrenOfTreeTabNodeToParent(wrapper);
-
-      // Notify the model before removing the wrapper so observers (e.g.
-      // BraveBrowserTabStripController::OnTreeTabChanged) can safely call
-      // node->GetTabs() while the wrapper and group are still in the hierarchy.
-      // The wrapper destructor will call RemoveTreeTabNode again, which is a
-      // no-op because the node is already removed from the model.
-      CHECK(tree_tab_model_);
-      tree_tab_model_->RemoveTreeTabNode(wrapper->node().id());
-
-      auto removed_group = collection_->RemoveTabCollection(group_collection);
-      CHECK(removed_group);
-      // This looks weird, but we need to call this api so that extend the
-      // lifecycle of the group collection, until TabStripModel would close this
-      // group at the right time.
-      collection_->CreateTabGroup(base::WrapUnique<tabs::TabGroupTabCollection>(
-          static_cast<tabs::TabGroupTabCollection*>(removed_group.release())));
-
-      std::ignore =
-          wrapper->GetParentCollection()->MaybeRemoveCollection(wrapper);
-    }
+    OnGroupEmpty(group_collection);
   }
 
   return owned_tab;
+}
+
+void BraveTreeTabStripCollectionDelegate::OnGroupEmpty(
+    tabs::TabGroupTabCollection* group_collection) const {
+  tabs::TabCollection* group_parent = group_collection->GetParentCollection();
+  const bool group_was_wrapped_in_tree_node =
+      group_parent &&
+      group_parent->type() == tabs::TabCollection::Type::TREE_NODE;
+  if (!group_was_wrapped_in_tree_node) {
+    return;
+  }
+
+  auto* wrapper = static_cast<tabs::TreeTabNodeTabCollection*>(group_parent);
+  MoveChildrenOfTreeTabNodeToParent(wrapper);
+
+  // Notify the model before removing the wrapper so observers (e.g.
+  // BraveBrowserTabStripController::OnTreeTabChanged) can safely call
+  // node->GetTabs() while the wrapper and group are still in the
+  // hierarchy. The wrapper destructor will call RemoveTreeTabNode again,
+  // which is a no-op because the node is already removed from the model.
+  CHECK(tree_tab_model_);
+  tree_tab_model_->RemoveTreeTabNode(wrapper->node().id());
+
+  auto removed_group = collection_->RemoveTabCollection(group_collection);
+  CHECK(removed_group);
+
+  // This looks weird, but we need to call this api so that extend the
+  // lifecycle of the group collection, until TabStripModel would close
+  // this group at the right time.
+  collection_->CreateTabGroup(base::WrapUnique<tabs::TabGroupTabCollection>(
+      static_cast<tabs::TabGroupTabCollection*>(removed_group.release())));
+
+  std::ignore = wrapper->GetParentCollection()->MaybeRemoveCollection(wrapper);
 }
 
 void BraveTreeTabStripCollectionDelegate::MoveTabsOutOfGroup(
@@ -651,17 +864,30 @@ void BraveTreeTabStripCollectionDelegate::MoveTabsOutOfGroup(
   CHECK(!moving_tabs.empty());
 
   auto tab_in_group = std::ranges::find_if(moving_tabs, [&](auto* tab) {
-    return collection_->GetParentCollection(tab, GetPassKey())->type() ==
+    return GetParentCollectionSkippingSplit(tab)->type() ==
            tabs::TabCollection::Type::GROUP;
   });
   CHECK(tab_in_group != moving_tabs.end());
 
-  tabs::TabCollection* group =
-      collection_->GetParentCollection(*tab_in_group, GetPassKey());
+  tabs::TabCollection* group = GetParentCollectionSkippingSplit(*tab_in_group);
   CHECK_EQ(group->type(), tabs::TabCollection::Type::GROUP);
   if (new_pinned_state) {
     // In this case, we just move the tabs to the pinned collection.
+    base::flat_map<split_tabs::SplitTabId, std::set<tabs::TabInterface*>>
+        split_tabs;
     for (auto* moving_tab : base::Reversed(moving_tabs)) {
+      if (moving_tab->GetParentCollection()->type() ==
+          tabs::TabCollection::Type::SPLIT) {
+        split_tabs[moving_tab->GetSplit().value()].insert(moving_tab);
+        if (split_tabs[moving_tab->GetSplit().value()].size() < 2) {
+          continue;
+        }
+
+        PinSplit(moving_tab, split_tabs[moving_tab->GetSplit().value()],
+                 destination_index);
+        continue;
+      }
+
       auto detached_tab = DetachTabOutOfGroup(moving_tab);
       CHECK(detached_tab);
       collection_->AddTabRecursive(std::move(detached_tab), destination_index,
@@ -686,8 +912,9 @@ void BraveTreeTabStripCollectionDelegate::MoveTabsOutOfGroup(
     offset = new_parent->GetIndexOfCollection(group_wrapper).value();
   } else {
     // Moving tabs should be attached after the group(last tab's index)
-    CHECK_EQ(destination_index,
-             first_tab_in_group_index + group->TabCountRecursive() - 1);
+    CHECK_GE(destination_index, first_tab_in_group_index +
+                                    group->TabCountRecursive() -
+                                    moving_tabs.size() - 1);
     new_parent = group_wrapper;
     offset = 1;
   }
@@ -695,9 +922,43 @@ void BraveTreeTabStripCollectionDelegate::MoveTabsOutOfGroup(
   tabs::TabCollection::Position insert_pos{new_parent->GetHandle(), offset};
 
   CHECK(tree_tab_model_);
+
+  base::flat_map<split_tabs::SplitTabId, std::vector<tabs::TabInterface*>>
+      split_tabs;
   for (tabs::TabInterface* tab : moving_tabs) {
     // TabStripModel should filter non-group tabs even they were multiselected.
     auto* tab_parent = collection_->GetParentCollection(tab, GetPassKey());
+    if (tab_parent->type() == tabs::TabCollection::Type::SPLIT) {
+      split_tabs[tab->GetSplit().value()].push_back(tab);
+      if (split_tabs[tab->GetSplit().value()].size() < 2) {
+        continue;
+      }
+
+      auto* split_parent = tab_parent->GetParentCollection();
+      CHECK(split_parent &&
+            split_parent->type() == tabs::TabCollection::Type::GROUP);
+
+      auto owned_split_collection = base::WrapUnique<tabs::SplitTabCollection>(
+          static_cast<tabs::SplitTabCollection*>(
+              split_parent->MaybeRemoveCollection(tab_parent).release()));
+      CHECK(owned_split_collection);
+
+      // Wraps the split collection with a tree node and add to the unpinned
+      // collection.
+      auto tree_node = std::make_unique<tabs::TreeTabNodeTabCollection>(
+          tree_tab::TreeTabNodeId::GenerateNew(),
+          std::move(owned_split_collection),
+          base::BindRepeating(&TreeTabModel::RemoveTreeTabNode,
+                              tree_tab_model_),
+          base::BindRepeating(&TreeTabModel::OnTreeTabNodeMoved,
+                              tree_tab_model_));
+      auto* tree_node_ptr = tree_node.get();
+      collection_->AddTabCollectionAtPosition(std::move(tree_node), insert_pos,
+                                              GetPassKey());
+      tree_tab_model_->AddTreeTabNode(tree_node_ptr->node());
+      continue;
+    }
+
     CHECK_EQ(tab_parent->type(), tabs::TabCollection::Type::GROUP);
 
     // TabStripModel should slices indices by group in RemoveFromGroup(), so the
@@ -783,28 +1044,40 @@ void BraveTreeTabStripCollectionDelegate::PinTabs(
 void BraveTreeTabStripCollectionDelegate::PinSplit(
     tabs::TabInterface* moving_tab,
     const std::set<tabs::TabInterface*>& split_tab_set,
-    size_t destination_index) const {
+    size_t destination_index) {
   // Split tabs are pinned/unpinned together, so we need to move them
   // together. First unwraps the split collection.
   auto* split_collection =
       collection_->GetParentCollection(moving_tab, GetPassKey());
   CHECK_EQ(split_collection->type(), tabs::TabCollection::Type::SPLIT);
   auto* split_collection_parent = split_collection->GetParentCollection();
-  CHECK_EQ(split_collection_parent->type(),
-           tabs::TabCollection::Type::TREE_NODE);
 
-  auto* split_collection_wrapper =
-      static_cast<tabs::TreeTabNodeTabCollection*>(split_collection_parent);
-  tree_tab_model_->RemoveTreeTabNode(split_collection_wrapper->node().id());
+  std::unique_ptr<tabs::TabCollection> owned_split_collection;
+  if (split_collection_parent->type() == tabs::TabCollection::Type::TREE_NODE) {
+    owned_split_collection = UnwrapTreeNodeForCollection(
+        static_cast<tabs::SplitTabCollection*>(split_collection_parent));
+  } else if (split_collection_parent->type() ==
+             tabs::TabCollection::Type::GROUP) {
+    owned_split_collection =
+        split_collection_parent->MaybeRemoveCollection(split_collection);
 
-  auto owned_split_collection =
-      split_collection_wrapper->MaybeRemoveCollection(split_collection);
+    // The group is empty, we need to destroy it.
+    if (split_collection_parent->TabCountRecursive() == 0) {
+      OnGroupEmpty(
+          static_cast<tabs::TabGroupTabCollection*>(split_collection_parent));
+    }
+  } else if (split_collection_parent->type() ==
+             tabs::TabCollection::Type::PINNED) {
+    // This happens when moving a split collection from another window into
+    // this window. This method will be called subsequently after the
+    // InsertTabCollectionAt() call.
+    owned_split_collection =
+        split_collection_parent->MaybeRemoveCollection(split_collection);
+  } else {
+    NOTREACHED();
+  }
+
   CHECK(owned_split_collection);
-
-  MoveChildrenOfTreeTabNodeToParent(split_collection_wrapper);
-  std::ignore =
-      split_collection_wrapper->GetParentCollection()->MaybeRemoveCollection(
-          split_collection_wrapper);
 
   size_t curr_insertion_index = 0u;
   auto insert_position = collection_->FindMovePositionRecursive(
@@ -1017,6 +1290,12 @@ bool BraveTreeTabStripCollectionDelegate::CreateSplit(
     return false;
   }
 
+  if (tabs[0]->GetGroup()) {
+    CHECK_EQ(tabs[0]->GetGroup().value(), tabs[1]->GetGroup().value());
+    // Let the upstream handle this case.
+    return false;
+  }
+
   const size_t index0 = *collection_->GetIndexOfTabRecursive(tabs[0]);
   const size_t index1 = *collection_->GetIndexOfTabRecursive(tabs[1]);
   tabs::TabInterface* first_tab = tabs[0];
@@ -1100,8 +1379,13 @@ bool BraveTreeTabStripCollectionDelegate::Unsplit(
     return false;
   }
 
-  // The split's parent is the wrapper tree node; we will destroy it too.
   tabs::TabCollection* wrapper = split->GetParentCollection();
+  if (wrapper->type() == tabs::TabCollection::Type::GROUP) {
+    // Let the upstream handle this case.
+    return false;
+  }
+
+  // The split's parent is the wrapper tree node; we will destroy it too.
   CHECK_EQ(wrapper->type(), tabs::TabCollection::Type::TREE_NODE);
   auto* wrapper_tree_node =
       static_cast<tabs::TreeTabNodeTabCollection*>(wrapper);

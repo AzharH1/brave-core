@@ -31,6 +31,7 @@
 #include "components/tabs/public/pinned_tab_collection.h"
 #include "components/tabs/public/split_tab_collection.h"
 #include "components/tabs/public/tab_collection.h"
+#include "components/tabs/public/tab_group_tab_collection.h"
 #include "components/tabs/public/tab_strip_collection.h"
 #include "components/tabs/public/unpinned_tab_collection.h"
 #include "content/public/browser/web_contents.h"
@@ -137,6 +138,68 @@ class TreeTabsBrowserTest : public InProcessBrowserTest {
 
   void SetTreeTabsEnabled(bool enabled) {
     profile()->GetPrefs()->SetBoolean(brave_tabs::kTreeTabsEnabled, enabled);
+  }
+
+  // Tab group APIs used in tests require the sync service to report initialized.
+  void EnsureTabGroupSyncServiceInitialized() {
+    auto* tab_groups_service =
+        tab_groups::TabGroupSyncServiceFactory::GetForProfile(profile());
+    ASSERT_TRUE(tab_groups_service);
+    tab_groups_service->SetIsInitializedForTesting(true);
+  }
+
+  void ExpectGroupModelTabListCount(tab_groups::TabGroupId group_id,
+                                    size_t expected) {
+    EXPECT_EQ(expected, tab_strip_model()
+                            .group_model()
+                            ->GetTabGroup(group_id)
+                            ->ListTabs()
+                            .length());
+  }
+
+  // |split_id| is a split whose SplitTabCollection is a direct child of a
+  // TabGroupTabCollection.
+  void ExpectSplitCollectionChildOfGroup(split_tabs::SplitTabId split_id) {
+    tabs::SplitTabCollection* split_coll =
+        tab_strip_collection().GetSplitTabCollection(split_id);
+    ASSERT_TRUE(split_coll);
+    EXPECT_EQ(2u, split_coll->TabCountRecursive());
+    EXPECT_EQ(split_coll->type(), tabs::TabCollection::Type::SPLIT);
+    EXPECT_EQ(split_coll->GetParentCollection()->type(),
+              tabs::TabCollection::Type::GROUP);
+  }
+
+  // |split_id| is wrapped in a TreeTabNode whose parent is the unpinned strip.
+  void ExpectSplitWrappedInUnpinnedTreeNode(split_tabs::SplitTabId split_id) {
+    tabs::SplitTabCollection* split_coll =
+        tab_strip_collection().GetSplitTabCollection(split_id);
+    ASSERT_TRUE(split_coll);
+    EXPECT_EQ(2u, split_coll->TabCountRecursive());
+    EXPECT_EQ(split_coll->type(), tabs::TabCollection::Type::SPLIT);
+    const tabs::TabCollection* split_parent = split_coll->GetParentCollection();
+    ASSERT_EQ(split_parent->type(), tabs::TabCollection::Type::TREE_NODE);
+    EXPECT_EQ(split_parent->GetParentCollection(), &unpinned_collection());
+    EXPECT_EQ(static_cast<const tabs::TreeTabNodeTabCollection*>(split_parent)
+                  ->current_value_type(),
+              tabs::TreeTabNodeTabCollection::CurrentValueType::kSplit);
+  }
+
+  void ExpectSplitParentGroupIs(split_tabs::SplitTabId split_id,
+                                tab_groups::TabGroupId group_id) {
+    tabs::SplitTabCollection* split_coll =
+        tab_strip_collection().GetSplitTabCollection(split_id);
+    ASSERT_TRUE(split_coll);
+    const tabs::TabCollection* group_coll = split_coll->GetParentCollection();
+    ASSERT_EQ(group_coll->type(), tabs::TabCollection::Type::GROUP);
+    EXPECT_EQ(static_cast<const tabs::TabGroupTabCollection*>(group_coll)
+                  ->GetTabGroupId(),
+              group_id);
+  }
+
+  void ExpectTabNotInAnyGroup(tabs::TabInterface* tab) {
+    EXPECT_FALSE(tab_strip_model()
+                     .GetTabGroupForTab(tab_strip_model().GetIndexOfTab(tab))
+                     .has_value());
   }
 
   void SetSplitPinned(split_tabs::SplitTabId split, bool pinned) {
@@ -2566,4 +2629,338 @@ IN_PROC_BROWSER_TEST_F(TreeTabsBrowserTest,
       tab_strip_model()
           .GetTabGroupForTab(tab_strip_model().GetIndexOfTab(first_pinned))
           .has_value());
+}
+
+// With tree tabs enabled, moving both tabs of a split into an existing group
+// must keep the split as one collection inside the group (Brave delegate path
+// in MoveTabsIntoGroup).
+IN_PROC_BROWSER_TEST_F(TreeTabsBrowserTest,
+                       MoveSplitTabsIntoExistingGroup_PreservesSplit) {
+  EnsureTabGroupSyncServiceInitialized();
+  AddTab();
+  AddTab();
+  ASSERT_EQ(3, tab_strip_model().count());
+  CreateSplitWithTabs(&tab_strip_model(), 0, 1);
+  ASSERT_EQ(1u, tab_strip_collection().ListSplits().size());
+  AddTab();
+  ASSERT_EQ(4, tab_strip_model().count());
+  // So now we have:
+  // [Split(tab0, tab1), tab2, tab3]
+
+  SetTreeTabsEnabled(true);
+
+  tab_groups::TabGroupId group_id = tab_strip_model().AddToNewGroup({2, 3});
+  ASSERT_TRUE(tab_strip_model().group_model()->ContainsTabGroup(group_id));
+  EXPECT_EQ(tab_strip_model().GetTabGroupForTab(2), group_id);
+  EXPECT_EQ(tab_strip_model().GetTabGroupForTab(3), group_id);
+  //  Now we have:
+  // [Split(tab0, tab1), Group(tab2, tab3)]
+
+  // Try to add the split to the group
+  tabs::TabInterface* split_tab_a = tab_strip_model().GetTabAtIndex(0);
+  tabs::TabInterface* split_tab_b = tab_strip_model().GetTabAtIndex(1);
+  const split_tabs::SplitTabId split_id =
+      tab_strip_model().GetTabAtIndex(0)->GetSplit().value();
+  ASSERT_TRUE(tab_strip_model().GetTabAtIndex(1)->GetSplit().has_value());
+  EXPECT_EQ(tab_strip_model().GetTabAtIndex(1)->GetSplit().value(), split_id);
+
+  tab_strip_model().AddToExistingGroup({0, 1}, group_id, false);
+
+  // Checks if the model is in good shape.
+  ASSERT_EQ(1u, tab_strip_collection().ListSplits().size());
+  EXPECT_TRUE(tab_strip_model().ContainsSplit(split_id));
+
+  const int idx_a = tab_strip_model().GetIndexOfTab(split_tab_a);
+  const int idx_b = tab_strip_model().GetIndexOfTab(split_tab_b);
+  EXPECT_EQ(tab_strip_model().GetTabGroupForTab(idx_a), group_id);
+  EXPECT_EQ(tab_strip_model().GetTabGroupForTab(idx_b), group_id);
+  EXPECT_TRUE(tab_strip_model().GetTabAtIndex(idx_a)->IsSplit());
+  EXPECT_TRUE(tab_strip_model().GetTabAtIndex(idx_b)->IsSplit());
+  ExpectGroupModelTabListCount(group_id, 4u);
+
+  // Also checks if the collection is in good shape.
+  ExpectSplitCollectionChildOfGroup(split_id);
+}
+
+// Removing a split from a tab group (MoveTabsOutOfGroup) must keep the split
+// intact and re-wrap it as a tree node in the unpinned strip, not destroy the
+// split or leave the collection inconsistent.
+IN_PROC_BROWSER_TEST_F(TreeTabsBrowserTest,
+                       RemoveSplitFromGroup_PreservesSplitAsTreeNode) {
+  EnsureTabGroupSyncServiceInitialized();
+  AddTab();
+  AddTab();
+  ASSERT_EQ(3, tab_strip_model().count());
+  CreateSplitWithTabs(&tab_strip_model(), 0, 1);
+  ASSERT_EQ(1u, tab_strip_collection().ListSplits().size());
+  AddTab();
+  ASSERT_EQ(4, tab_strip_model().count());
+
+  SetTreeTabsEnabled(true);
+
+  tab_groups::TabGroupId group_id = tab_strip_model().AddToNewGroup({2, 3});
+  ASSERT_TRUE(tab_strip_model().group_model()->ContainsTabGroup(group_id));
+
+  tabs::TabInterface* split_tab_a = tab_strip_model().GetTabAtIndex(0);
+  tabs::TabInterface* split_tab_b = tab_strip_model().GetTabAtIndex(1);
+  const split_tabs::SplitTabId split_id = split_tab_a->GetSplit().value();
+  ASSERT_TRUE(split_tab_b->GetSplit().has_value());
+  EXPECT_EQ(split_tab_b->GetSplit().value(), split_id);
+
+  tab_strip_model().AddToExistingGroup({0, 1}, group_id, false);
+
+  ASSERT_EQ(1u, tab_strip_collection().ListSplits().size());
+  EXPECT_TRUE(tab_strip_model().ContainsSplit(split_id));
+  EXPECT_EQ(tab_strip_model().GetTabGroupForTab(0), group_id);
+  EXPECT_EQ(tab_strip_model().GetTabGroupForTab(1), group_id);
+
+  const int idx_a = tab_strip_model().GetIndexOfTab(split_tab_a);
+  const int idx_b = tab_strip_model().GetIndexOfTab(split_tab_b);
+  ASSERT_EQ(idx_a + 1, idx_b);
+
+  tab_strip_model().RemoveFromGroup({idx_a, idx_b});
+
+  ASSERT_EQ(1u, tab_strip_collection().ListSplits().size());
+  EXPECT_TRUE(tab_strip_model().ContainsSplit(split_id));
+  ExpectTabNotInAnyGroup(split_tab_a);
+  ExpectTabNotInAnyGroup(split_tab_b);
+  EXPECT_TRUE(tab_strip_model()
+                  .GetTabAtIndex(tab_strip_model().GetIndexOfTab(split_tab_a))
+                  ->IsSplit());
+  EXPECT_TRUE(tab_strip_model()
+                  .GetTabAtIndex(tab_strip_model().GetIndexOfTab(split_tab_b))
+                  ->IsSplit());
+
+  ExpectSplitWrappedInUnpinnedTreeNode(split_id);
+
+  EXPECT_EQ(tab_strip_model().GetTabGroupForTab(2), group_id);
+  EXPECT_EQ(tab_strip_model().GetTabGroupForTab(3), group_id);
+  ExpectGroupModelTabListCount(group_id, 2u);
+}
+
+// Detach/reinsert a split uses TabStripCollection::InsertTabCollectionAt (Brave
+// delegate): unpinned inserts should wrap the split in a tree node.
+IN_PROC_BROWSER_TEST_F(TreeTabsBrowserTest,
+                       InsertDetachedSplitTabAt_Unpinned_WrapsSplitInTreeNode) {
+  SetTreeTabsEnabled(true);
+  AddTab();
+  AddTab();
+  ASSERT_EQ(3, tab_strip_model().count());
+  CreateSplitWithTabs(&tab_strip_model(), 0, 1);
+  VerifySplitCreated(&tab_strip_model(), &tab_strip_collection());
+
+  const split_tabs::SplitTabId split_id =
+      tab_strip_model().GetTabAtIndex(0)->GetSplit().value();
+  std::unique_ptr<DetachedTabCollection> detached =
+      tab_strip_model().DetachSplitTabForInsertion(split_id);
+  ASSERT_TRUE(detached);
+  ASSERT_EQ(1, tab_strip_model().count());
+  EXPECT_FALSE(tab_strip_model().ContainsSplit(split_id));
+
+  tab_strip_model().InsertDetachedSplitTabAt(std::move(detached), 0, false);
+
+  ASSERT_EQ(3, tab_strip_model().count());
+  ASSERT_TRUE(tab_strip_model().ContainsSplit(split_id));
+  EXPECT_EQ(tab_strip_model().GetTabAtIndex(0)->GetSplit().value(), split_id);
+  EXPECT_EQ(tab_strip_model().GetTabAtIndex(1)->GetSplit().value(), split_id);
+
+  ExpectSplitWrappedInUnpinnedTreeNode(split_id);
+}
+
+// InsertDetachedSplitTabAt with a target group uses InsertTabCollectionAt with
+// |parent_group|; the split collection must stay a direct child of the group
+// (no tree-node wrapper).
+IN_PROC_BROWSER_TEST_F(TreeTabsBrowserTest,
+                       InsertDetachedSplitTabAt_IntoGroup_SplitChildOfGroup) {
+  EnsureTabGroupSyncServiceInitialized();
+
+  SetTreeTabsEnabled(true);
+  AddTab();
+  AddTab();
+  ASSERT_EQ(3, tab_strip_model().count());
+  CreateSplitWithTabs(&tab_strip_model(), 0, 1);
+  ASSERT_EQ(1u, tab_strip_collection().ListSplits().size());
+
+  tab_groups::TabGroupId group_id = tab_strip_model().AddToNewGroup({2});
+  ASSERT_TRUE(tab_strip_model().group_model()->ContainsTabGroup(group_id));
+  EXPECT_EQ(tab_strip_model().GetTabGroupForTab(2), group_id);
+
+  const split_tabs::SplitTabId split_id =
+      tab_strip_model().GetTabAtIndex(0)->GetSplit().value();
+  std::unique_ptr<DetachedTabCollection> detached =
+      tab_strip_model().DetachSplitTabForInsertion(split_id);
+  ASSERT_TRUE(detached);
+  ASSERT_EQ(1, tab_strip_model().count());
+
+  tab_strip_model().InsertDetachedSplitTabAt(std::move(detached), 0, false,
+                                             group_id);
+
+  ASSERT_EQ(3, tab_strip_model().count());
+  ASSERT_TRUE(tab_strip_model().ContainsSplit(split_id));
+  EXPECT_EQ(tab_strip_model().GetTabGroupForTab(0), group_id);
+  EXPECT_EQ(tab_strip_model().GetTabGroupForTab(1), group_id);
+  EXPECT_EQ(tab_strip_model().GetTabGroupForTab(2), group_id);
+
+  ExpectSplitParentGroupIs(split_id, group_id);
+}
+
+// Selecting every tab in a tab group and using MoveSelectedTabsTo must move the
+// group as one unit (BraveTreeTabStripCollectionDelegate::MoveTabsRecursive
+// whole-group path), not ungroup or move member tabs separately.
+IN_PROC_BROWSER_TEST_F(
+    TreeTabsBrowserTest,
+    MoveSelectedTabsTo_SelectingFullGroup_MovesEntireGroupTogether) {
+  EnsureTabGroupSyncServiceInitialized();
+
+  SetTreeTabsEnabled(true);
+
+  for (int i = 0; i < 3; ++i) {
+    AddTab();
+  }
+  ASSERT_EQ(4, tab_strip_model().count());
+
+  tabs::TabInterface* tab_a = tab_strip_model().GetTabAtIndex(0);
+  tabs::TabInterface* tab_b = tab_strip_model().GetTabAtIndex(1);
+  tabs::TabInterface* tab_c = tab_strip_model().GetTabAtIndex(2);
+  tabs::TabInterface* tab_d = tab_strip_model().GetTabAtIndex(3);
+
+  tab_groups::TabGroupId group_id = tab_strip_model().AddToNewGroup({1, 2});
+  ASSERT_TRUE(tab_strip_model().group_model()->ContainsTabGroup(group_id));
+  ASSERT_EQ(tab_strip_model().GetTabGroupForTab(1), group_id);
+  ASSERT_EQ(tab_strip_model().GetTabGroupForTab(2), group_id);
+
+  tabs::TabGroupTabCollection* group_collection_before =
+      tab_strip_collection().GetTabGroupCollection(group_id);
+  ASSERT_TRUE(group_collection_before);
+  ASSERT_EQ(2u, group_collection_before->TabCountRecursive());
+
+  // Select both grouped tabs (full group), then move the block to the front.
+  // Note: MoveSelectedTabsTo(|index|) clamps the unpinned destination to
+  // [count() - selected_unpinned_count], so with 4 tabs and 2 selected,
+  // MoveSelectedTabsTo(3) becomes destination 2 and is a no-op for tabs at
+  // indices 1–2. Use index 0 to get a real reorder.
+  tab_strip_model().SelectTabAt(1);
+  tab_strip_model().SelectTabAt(2);
+  tab_strip_model().MoveSelectedTabsTo(0, std::nullopt);
+
+  ASSERT_EQ(4, tab_strip_model().count());
+  EXPECT_EQ(tab_strip_model().GetTabAtIndex(0), tab_b);
+  EXPECT_EQ(tab_strip_model().GetTabAtIndex(1), tab_c);
+  // The two tabs that were outside the group (|tab_a| before, |tab_d| after)
+  // remain ungrouped at indices 2–3; TabStripModel may place them in either
+  // order relative to each other.
+  {
+    tabs::TabInterface* const at2 = tab_strip_model().GetTabAtIndex(2);
+    tabs::TabInterface* const at3 = tab_strip_model().GetTabAtIndex(3);
+    EXPECT_TRUE((at2 == tab_a && at3 == tab_d) || (at2 == tab_d && at3 == tab_a));
+  }
+
+  EXPECT_EQ(tab_strip_model().GetTabGroupForTab(0), group_id);
+  EXPECT_EQ(tab_strip_model().GetTabGroupForTab(1), group_id);
+  EXPECT_FALSE(tab_strip_model().GetTabGroupForTab(2).has_value());
+  EXPECT_FALSE(tab_strip_model().GetTabGroupForTab(3).has_value());
+
+  tabs::TabGroupTabCollection* group_collection_after =
+      tab_strip_collection().GetTabGroupCollection(group_id);
+  ASSERT_TRUE(group_collection_after);
+  EXPECT_EQ(2u, group_collection_after->TabCountRecursive());
+  ExpectGroupModelTabListCount(group_id, 2u);
+}
+
+// Mixed selection: a standalone tab, a split tab pair, and a two-tab group.
+// MoveSelectedTabsTo should complete without breaking the split or the group.
+IN_PROC_BROWSER_TEST_F(TreeTabsBrowserTest,
+                       MoveSelectedTabsTo_MixedStandaloneSplitAndGroup) {
+  EnsureTabGroupSyncServiceInitialized();
+
+  SetTreeTabsEnabled(true);
+
+  for (int i = 0; i < 5; ++i) {
+    AddTab();
+  }
+  ASSERT_EQ(6, tab_strip_model().count());
+
+  // [0: standalone] [1,2: split] [3: standalone] [4,5: group]
+  CreateSplitWithTabs(&tab_strip_model(), 1, 2);
+  ASSERT_EQ(1u, tab_strip_collection().ListSplits().size());
+  const split_tabs::SplitTabId split_id =
+      tab_strip_model().GetTabAtIndex(1)->GetSplit().value();
+
+  tab_groups::TabGroupId group_id = tab_strip_model().AddToNewGroup({4, 5});
+  ASSERT_TRUE(tab_strip_model().group_model()->ContainsTabGroup(group_id));
+
+  tabs::TabInterface* tab0 = tab_strip_model().GetTabAtIndex(0);
+  tabs::TabInterface* tab1 = tab_strip_model().GetTabAtIndex(1);
+  tabs::TabInterface* tab3 = tab_strip_model().GetTabAtIndex(3);
+  tabs::TabInterface* tab_in_group_a = tab_strip_model().GetTabAtIndex(4);
+  tabs::TabInterface* tab_in_group_b = tab_strip_model().GetTabAtIndex(5);
+
+  // Select tab0, both split tabs (via index 1), and tab3 — four tabs —
+  // leaving the group unselected.
+  tab_strip_model().SelectTabAt(0);
+  tab_strip_model().SelectTabAt(1);
+  tab_strip_model().SelectTabAt(3);
+
+  tab_strip_model().MoveSelectedTabsTo(5, std::nullopt);
+
+  ASSERT_EQ(6, tab_strip_model().count());
+  EXPECT_TRUE(tab_strip_model().ContainsSplit(split_id));
+  EXPECT_TRUE(tab_strip_model()
+                  .GetTabAtIndex(tab_strip_model().GetIndexOfTab(tab1))
+                  ->IsSplit());
+  EXPECT_EQ(tab_strip_model().GetTabGroupForTab(
+                tab_strip_model().GetIndexOfTab(tab_in_group_a)),
+            group_id);
+  EXPECT_EQ(tab_strip_model().GetTabGroupForTab(
+                tab_strip_model().GetIndexOfTab(tab_in_group_b)),
+            group_id);
+
+  ExpectGroupModelTabListCount(group_id, 2u);
+  tabs::SplitTabCollection* split_coll =
+      tab_strip_collection().GetSplitTabCollection(split_id);
+  ASSERT_TRUE(split_coll);
+  EXPECT_EQ(2u, split_coll->TabCountRecursive());
+
+  // Moved tabs should still be discoverable by pointer.
+  EXPECT_NE(tab_strip_model().GetIndexOfTab(tab0), -1);
+  EXPECT_NE(tab_strip_model().GetIndexOfTab(tab1), -1);
+  EXPECT_NE(tab_strip_model().GetIndexOfTab(tab3), -1);
+}
+
+// Same strip shape as above, but the selection includes an entire tab group
+// (both tabs) plus a standalone tab and a split — the unselected middle tab
+// stays behind while the rest move together.
+IN_PROC_BROWSER_TEST_F(
+    TreeTabsBrowserTest,
+    MoveSelectedTabsTo_MixedWithEntireGroupAndSplit_NoCrash) {
+  EnsureTabGroupSyncServiceInitialized();
+
+  SetTreeTabsEnabled(true);
+
+  for (int i = 0; i < 5; ++i) {
+    AddTab();
+  }
+  ASSERT_EQ(6, tab_strip_model().count());
+
+  CreateSplitWithTabs(&tab_strip_model(), 1, 2);
+  const split_tabs::SplitTabId split_id =
+      tab_strip_model().GetTabAtIndex(1)->GetSplit().value();
+
+  tab_groups::TabGroupId group_id = tab_strip_model().AddToNewGroup({4, 5});
+  ASSERT_TRUE(tab_strip_model().group_model()->ContainsTabGroup(group_id));
+
+  tabs::TabInterface* middle = tab_strip_model().GetTabAtIndex(3);
+
+  // Select tab0, both split tabs (via 1), and both grouped tabs — not tab3.
+  tab_strip_model().SelectTabAt(0);
+  tab_strip_model().SelectTabAt(1);
+  tab_strip_model().SelectTabAt(4);
+  tab_strip_model().SelectTabAt(5);
+
+  tab_strip_model().MoveSelectedTabsTo(3, std::nullopt);
+
+  ASSERT_EQ(6, tab_strip_model().count());
+  EXPECT_TRUE(tab_strip_model().ContainsSplit(split_id));
+  ExpectGroupModelTabListCount(group_id, 2u);
+  EXPECT_NE(tab_strip_model().GetIndexOfTab(middle), -1);
 }
