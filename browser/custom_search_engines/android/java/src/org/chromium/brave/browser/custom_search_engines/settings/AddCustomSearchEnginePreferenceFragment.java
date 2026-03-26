@@ -281,7 +281,7 @@ public class AddCustomSearchEnginePreferenceFragment extends ChromeBaseSettingsF
         if (mCustomSearchEnginesManager == null) {
             return;
         }
-        if (mCustomSearchEnginesManager.isCustomSearchEngineAdded(keyword)) {
+        if (mCustomSearchEnginesManager.isCustomSearchEngine(keyword)) {
             Toast.makeText(
                             getActivity(),
                             getString(R.string.search_engine_already_exists_error),

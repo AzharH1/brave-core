@@ -9,6 +9,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.BaseAdapter;
 
+import org.chromium.brave.browser.custom_search_engines.CustomSearchEnginesManager;
 import org.chromium.components.search_engines.TemplateUrl;
 
 import java.util.HashSet;
@@ -90,7 +91,11 @@ public class BraveBaseSearchEngineAdapter extends BaseAdapter {
 
     public static @SearchEngineAdapter.TemplateUrlSourceType int getSearchEngineSourceType(
             TemplateUrl templateUrl, TemplateUrl defaultSearchEngine) {
-        if (templateUrl.getIsPrepopulated()) {
+        // We treat custom search engines as prepopulated search engines to properly show them in
+        // the search engine list.
+        if (templateUrl.getIsPrepopulated()
+                || CustomSearchEnginesManager.getInstance()
+                        .isCustomSearchEngine(templateUrl.getKeyword())) {
             return SearchEngineAdapter.TemplateUrlSourceType.PREPOPULATED;
         } else if (templateUrl.equals(defaultSearchEngine)) {
             return SearchEngineAdapter.TemplateUrlSourceType.DEFAULT;

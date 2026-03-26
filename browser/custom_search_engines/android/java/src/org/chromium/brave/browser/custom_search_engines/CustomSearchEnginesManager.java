@@ -58,7 +58,7 @@ public class CustomSearchEnginesManager {
                 && customSearchEnginesList.contains(searchEngineKeyword);
     }
 
-    public boolean isCustomSearchEngineAdded(String searchEngineKeyword) {
+    public boolean isCustomSearchEngine(String searchEngineKeyword) {
         List<String> customSearchEnginesList =
                 mCustomSearchEnginesPrefManager.getCustomSearchEngines();
         return customSearchEngineExists(customSearchEnginesList, searchEngineKeyword);
