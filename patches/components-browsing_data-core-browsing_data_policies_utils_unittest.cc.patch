@@ -1,0 +1,14 @@
+diff --git a/components/browsing_data/core/browsing_data_policies_utils_unittest.cc b/components/browsing_data/core/browsing_data_policies_utils_unittest.cc
+index 55f172f473dd2dd4d4ac6cb9f9e4514f95a00701..483b455d25c82f572b29470b68f55e8f0c3a22d0 100644
+--- a/components/browsing_data/core/browsing_data_policies_utils_unittest.cc
++++ b/components/browsing_data/core/browsing_data_policies_utils_unittest.cc
+@@ -136,7 +136,8 @@ TEST(BrowsingDataPoliciesUtils, AllSyncTypesChecked) {
+       syncer::UserSelectableType::kThemes,
+       syncer::UserSelectableType::kExtensions,
+       syncer::UserSelectableType::kApps,
+-      syncer::UserSelectableType::kReadingList};
++      syncer::UserSelectableType::kReadingList,
++      syncer::UserSelectableType::kAIChat};
+ 
+   syncer::UserSelectableTypeSet sync_types =
+       browsing_data::GetSyncTypesForClearBrowsingData(

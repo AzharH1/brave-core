@@ -1,0 +1,83 @@
+diff --git a/components/sync/base/data_type.cc b/components/sync/base/data_type.cc
+index 444f4e4d470d331d05543f505173d6f2b54a0bdb..7938c5a7aa725095fcd595f1cf0c7203c08c58ea 100644
+--- a/components/sync/base/data_type.cc
++++ b/components/sync/base/data_type.cc
+@@ -16,11 +16,11 @@ namespace syncer {
+ 
+ namespace {
+ 
+-static_assert(63 == syncer::GetNumDataTypes(),
++static_assert(64 == syncer::GetNumDataTypes(),
+               "When adding a new type, update enum SyncDataTypes in enums.xml "
+               "and suffix SyncDataType in histograms.xml.");
+ 
+-static_assert(63 == syncer::GetNumDataTypes(),
++static_assert(64 == syncer::GetNumDataTypes(),
+               "When adding a new type, follow the integration checklist in "
+               "https://www.chromium.org/developers/design-documents/sync/"
+               "integration-checklist/");
+@@ -121,6 +121,7 @@ constexpr kSpecificsFieldNumberToDataTypeMap specifics_field_number2data_type =
+         {sync_pb::EntitySpecifics::kThemeIosFieldNumber, THEMES_IOS},
+         {sync_pb::EntitySpecifics::kAccessibilityAnnotationFieldNumber,
+          ACCESSIBILITY_ANNOTATION},
++        BRAVE_SPECIFICS_FIELD_NUMBER_TO_DATA_TYPE
+         // ---- Control Types ----
+         {sync_pb::EntitySpecifics::kNigoriFieldNumber, NIGORI},
+     });
+@@ -318,6 +319,7 @@ void AddDefaultFieldValue(DataType type, sync_pb::EntitySpecifics* specifics) {
+     case ACCESSIBILITY_ANNOTATION:
+       specifics->mutable_accessibility_annotation();
+       break;
++      BRAVE_ADD_DEFAULT_FIELD_VALUE
+   }
+ }
+ 
+@@ -460,6 +462,7 @@ int GetSpecificsFieldNumberFromDataType(DataType data_type) {
+       return sync_pb::EntitySpecifics::kGeminiThreadFieldNumber;
+     case ACCESSIBILITY_ANNOTATION:
+       return sync_pb::EntitySpecifics::kAccessibilityAnnotationFieldNumber;
++      BRAVE_GET_SPECIFICS_FIELD_NUMBER_FROM_DATA_TYPE
+   }
+   NOTREACHED();
+ }
+@@ -521,7 +524,7 @@ DataTypeSet AlwaysPreferredUserTypes() {
+ }
+ 
+ DataTypeSet EncryptableUserTypes() {
+-  static_assert(63 == syncer::GetNumDataTypes(),
++  static_assert(64 == syncer::GetNumDataTypes(),
+                 "If adding an unencryptable type, remove from "
+                 "encryptable_user_types below.");
+   DataTypeSet encryptable_user_types = UserTypes();
+@@ -701,6 +704,7 @@ const char* DataTypeToDebugString(DataType data_type) {
+       return "Gemini Thread";
+     case ACCESSIBILITY_ANNOTATION:
+       return "Accessibility Annotation";
++      BRAVE_DATA_TYPE_TO_DEBUG_STRING
+   }
+   NOTREACHED();
+ }
+@@ -834,6 +838,7 @@ const char* DataTypeToHistogramSuffix(DataType data_type) {
+       return "GEMINI_THREAD";
+     case ACCESSIBILITY_ANNOTATION:
+       return "ACCESSIBILITY_ANNOTATION";
++      BRAVE_DATA_TYPE_TO_HISTOGRAM_SUFFIX
+   }
+   // LINT.ThenChange(/tools/metrics/histograms/metadata/sync/histograms.xml:DataTypeHistogramSuffix)
+   NOTREACHED();
+@@ -967,6 +972,7 @@ DataTypeForHistograms DataTypeHistogramValue(DataType data_type) {
+       return DataTypeForHistograms::kGeminiThread;
+     case ACCESSIBILITY_ANNOTATION:
+       return DataTypeForHistograms::kAccessibilityAnnotation;
++      BRAVE_DATA_TYPE_HISTOGRAM_VALUE
+   }
+   NOTREACHED();
+ }
+@@ -1117,6 +1123,7 @@ const char* DataTypeToStableLowerCaseString(DataType data_type) {
+       return "gemini_thread";
+     case ACCESSIBILITY_ANNOTATION:
+       return "accessibility_annotation";
++      BRAVE_DATA_TYPE_TO_STABLE_LOWER_CASE_STRING
+   }
+   // WARNING: existing strings must not be changed without migration, they
+   // are persisted!
