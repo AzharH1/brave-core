@@ -8,23 +8,25 @@
 
 #include <memory>
 
-#include "base/containers/flat_map.h"
-#include "base/memory/raw_ptr.h"
 #include "base/no_destructor.h"
 #include "brave/browser/history_embeddings/brave_embedder.h"
-#include "chrome/browser/profiles/profile_observer.h"
+#include "brave/components/local_ai/core/local_ai.mojom.h"
 #include "components/passage_embeddings/core/passage_embeddings_service_controller.h"
-
-class Profile;
+#include "mojo/public/cpp/bindings/pending_remote.h"
 
 namespace passage_embeddings {
 
 // Brave's implementation of PassageEmbeddingsServiceController.
-// Instead of launching a separate service process, we use an in-process
-// implementation that forwards to BraveEmbedder (which uses LocalAIService).
+// Uses a single shared embedder backed by the guest profile's OTR
+// LocalAIService so the background WebContents is fully in-memory
+// and not tied to any user profile.
+//
+// The guest profile is pre-created at startup via CreateProfileAsync
+// and lives until browser shutdown — its kWaitingForFirstBrowserWindow
+// keep-alive is never cleared because guest windows use OTR and don't
+// trigger ClearFirstBrowserWindowKeepAlive.
 class BravePassageEmbeddingsServiceController
     : public PassageEmbeddingsServiceController,
-      public ProfileObserver,
       public BraveEmbedder::Observer {
  public:
   static BravePassageEmbeddingsServiceController* Get();
@@ -34,18 +36,20 @@ class BravePassageEmbeddingsServiceController
   BravePassageEmbeddingsServiceController& operator=(
       const BravePassageEmbeddingsServiceController&) = delete;
 
-  // Return our BraveEmbedder for the given profile. Creates embedders lazily
-  // per-profile. The controller is a singleton but embedders are per-profile.
-  Embedder* GetBraveEmbedder(Profile* profile);
+  // Return the shared BraveEmbedder backed by the guest profile.
+  Embedder* GetBraveEmbedder();
+
+  // Set the LocalAIService remote for the guest profile. Called from
+  // EnsureBrowserContextKeyedServiceFactoriesBuilt when the guest
+  // profile is ready.
+  void SetLocalAIServiceRemote(
+      mojo::PendingRemote<local_ai::mojom::LocalAIService> remote);
 
  private:
   friend class base::NoDestructor<BravePassageEmbeddingsServiceController>;
 
   BravePassageEmbeddingsServiceController();
   ~BravePassageEmbeddingsServiceController() override;
-
-  // ProfileObserver:
-  void OnProfileWillBeDestroyed(Profile* profile) override;
 
   // BraveEmbedder::Observer:
   void OnEmbedderIdle() override;
@@ -59,11 +63,8 @@ class BravePassageEmbeddingsServiceController
                      PassagePriority priority,
                      GetEmbeddingsResultCallback callback) override;
 
-  // Per-profile embedders. The controller is a singleton but embedders are
-  // created lazily per-profile. Observed via ProfileObserver to clean up
-  // when a profile is destroyed.
-  base::flat_map<raw_ptr<Profile>, std::unique_ptr<BraveEmbedder>>
-      profile_embedders_;
+  mojo::PendingRemote<local_ai::mojom::LocalAIService> pending_remote_;
+  std::unique_ptr<BraveEmbedder> embedder_;
 };
 
 }  // namespace passage_embeddings
