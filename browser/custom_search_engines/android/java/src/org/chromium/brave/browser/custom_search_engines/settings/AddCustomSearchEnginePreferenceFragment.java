@@ -35,7 +35,6 @@ import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.search_engines.TemplateUrlServiceFactory;
 import org.chromium.chrome.browser.settings.ChromeBaseSettingsFragment;
 import org.chromium.components.browser_ui.settings.search.BaseSearchIndexProvider;
-import org.chromium.components.search_engines.BraveTemplateUrlService;
 import org.chromium.components.search_engines.TemplateUrl;
 import org.chromium.components.search_engines.TemplateUrlService;
 import org.chromium.ui.widget.Toast;
@@ -230,29 +229,23 @@ public class AddCustomSearchEnginePreferenceFragment extends ChromeBaseSettingsF
 
                         TemplateUrlService templateUrlService =
                                 TemplateUrlServiceFactory.getForProfile(getProfile());
-                        if (!(templateUrlService instanceof BraveTemplateUrlService)) {
-                            return;
-                        }
-
-                        BraveTemplateUrlService braveTemplateUrlService =
-                                (BraveTemplateUrlService) templateUrlService;
 
                         if (mIsEditMode && mSearchEngineKeywordForEdit != null) {
                             handleSearchEngineUpdate(
-                                    braveTemplateUrlService,
+                                    templateUrlService,
                                     mSearchEngineKeywordForEdit,
                                     title,
                                     keyword,
                                     url);
                         } else if (!mIsEditMode) {
-                            handleSearchEngineAdd(braveTemplateUrlService, title, keyword, url);
+                            handleSearchEngineAdd(templateUrlService, title, keyword, url);
                         }
                     }
                 });
     }
 
     private void handleSearchEngineUpdate(
-            BraveTemplateUrlService templateUrlService,
+            TemplateUrlService templateUrlService,
             String searchEngineKeyword,
             String title,
             String keyword,
@@ -262,7 +255,8 @@ public class AddCustomSearchEnginePreferenceFragment extends ChromeBaseSettingsF
         }
         String queryReplacedUrl = url.replace("%s", "{searchTerms}");
         boolean isUpdated =
-                templateUrlService.update(searchEngineKeyword, title, keyword, queryReplacedUrl);
+                templateUrlService.editSearchEngine(
+                        searchEngineKeyword, title, keyword, queryReplacedUrl);
         if (isUpdated) {
             mCustomSearchEnginesManager.updateCustomSearchEngine(
                     searchEngineKeyword, title, keyword, url);
@@ -277,7 +271,7 @@ public class AddCustomSearchEnginePreferenceFragment extends ChromeBaseSettingsF
     }
 
     private void handleSearchEngineAdd(
-            BraveTemplateUrlService templateUrlService, String title, String keyword, String url) {
+            TemplateUrlService templateUrlService, String title, String keyword, String url) {
         if (mCustomSearchEnginesManager == null) {
             return;
         }
@@ -291,7 +285,7 @@ public class AddCustomSearchEnginePreferenceFragment extends ChromeBaseSettingsF
         }
 
         String queryReplacedUrl = url.replace("%s", "{searchTerms}");
-        boolean isAdded = templateUrlService.add(title, keyword, queryReplacedUrl);
+        boolean isAdded = templateUrlService.addSearchEngine(title, keyword, queryReplacedUrl);
         if (isAdded) {
             mCustomSearchEnginesManager.addCustomSearchEngine(keyword);
             handleBackPressed();

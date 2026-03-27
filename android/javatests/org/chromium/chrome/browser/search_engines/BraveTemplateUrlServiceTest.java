@@ -21,8 +21,8 @@ import org.chromium.base.test.util.Batch;
 import org.chromium.base.test.util.CriteriaHelper;
 import org.chromium.chrome.browser.profiles.ProfileManager;
 import org.chromium.chrome.test.ChromeBrowserTestRule;
-import org.chromium.components.search_engines.BraveTemplateUrlService;
 import org.chromium.components.search_engines.TemplateUrl;
+import org.chromium.components.search_engines.TemplateUrlService;
 import org.chromium.components.search_engines.TemplateUrlService.LoadListener;
 
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -39,7 +39,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public class BraveTemplateUrlServiceTest {
     @Rule public final ChromeBrowserTestRule mChromeBrowserTestRule = new ChromeBrowserTestRule();
 
-    private BraveTemplateUrlService mBraveTemplateUrlService;
+    private TemplateUrlService mBraveTemplateUrlService;
 
     private static final String TEST_TITLE = "test";
     private static final String TEST_KEYWORD = "test";
@@ -50,9 +50,8 @@ public class BraveTemplateUrlServiceTest {
         mBraveTemplateUrlService =
                 ThreadUtils.runOnUiThreadBlocking(
                         () ->
-                                ((BraveTemplateUrlService)
-                                        TemplateUrlServiceFactory.getForProfile(
-                                                ProfileManager.getLastUsedRegularProfile())));
+                                TemplateUrlServiceFactory.getForProfile(
+                                        ProfileManager.getLastUsedRegularProfile()));
     }
 
     @Test
@@ -107,7 +106,7 @@ public class BraveTemplateUrlServiceTest {
      */
     private boolean addTestSearchEngine() {
         return ThreadUtils.runOnUiThreadBlocking(
-                () -> mBraveTemplateUrlService.add(TEST_TITLE, TEST_KEYWORD, TEST_URL));
+                () -> mBraveTemplateUrlService.addSearchEngine(TEST_TITLE, TEST_KEYWORD, TEST_URL));
     }
 
     /**
@@ -121,7 +120,9 @@ public class BraveTemplateUrlServiceTest {
     private boolean updateSearchEngine(
             String oldKeyword, String newTitle, String newKeyword, String newUrl) {
         return ThreadUtils.runOnUiThreadBlocking(
-                () -> mBraveTemplateUrlService.update(oldKeyword, newTitle, newKeyword, newUrl));
+                () ->
+                        mBraveTemplateUrlService.editSearchEngine(
+                                oldKeyword, newTitle, newKeyword, newUrl));
     }
 
     /**
@@ -130,7 +131,8 @@ public class BraveTemplateUrlServiceTest {
      * @param keyword The keyword of the search engine to remove
      */
     private boolean removeSearchEngine(String keyword) {
-        return ThreadUtils.runOnUiThreadBlocking(() -> mBraveTemplateUrlService.remove(keyword));
+        return ThreadUtils.runOnUiThreadBlocking(
+                () -> mBraveTemplateUrlService.removeSearchEngine(keyword));
     }
 
     /**
