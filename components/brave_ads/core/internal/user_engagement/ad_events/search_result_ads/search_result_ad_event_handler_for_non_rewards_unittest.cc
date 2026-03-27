@@ -209,6 +209,7 @@ TEST_F(BraveAdsSearchResultAdEventHandlerForNonRewardsTest,
 
   // Act & Assert
   base::RunLoop run_loop;
+  EXPECT_CALL(delegate_mock_, OnWillFireSearchResultAdClickedEvent(ad));
   EXPECT_CALL(delegate_mock_, OnDidFireSearchResultAdClickedEvent(ad))
       .WillOnce(base::test::RunOnceClosure(run_loop.QuitClosure()));
   FireEventAndVerifyExpectations(mojom_creative_ad,

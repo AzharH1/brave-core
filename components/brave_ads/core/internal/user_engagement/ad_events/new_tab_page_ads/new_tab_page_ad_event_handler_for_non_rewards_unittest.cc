@@ -147,6 +147,7 @@ TEST_F(BraveAdsNewTabPageAdEventHandlerIfUserHasNotJoinedBraveRewardsTest,
 
   // Act & Assert
   base::RunLoop run_loop;
+  EXPECT_CALL(delegate_mock_, OnWillFireNewTabPageAdClickedEvent(ad));
   EXPECT_CALL(delegate_mock_, OnDidFireNewTabPageAdClickedEvent(ad))
       .WillOnce(base::test::RunOnceClosure(run_loop.QuitClosure()));
   FireEventAndVerifyExpectations(ad.placement_id, ad.creative_instance_id,
