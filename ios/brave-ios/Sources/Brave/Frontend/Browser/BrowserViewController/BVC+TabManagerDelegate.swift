@@ -101,6 +101,8 @@ extension BrowserViewController: TabManagerDelegate {
         self.select(url: components.url!, isUserDefinedURLNavigation: false)
       }
     }
+
+    tab.translate = .init(tab: tab)
   }
 
   func tabManager(
