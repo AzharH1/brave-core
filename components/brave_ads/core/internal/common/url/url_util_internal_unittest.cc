@@ -92,6 +92,12 @@ TEST(BraveAdsUrlUtilInternalTest,
 }
 
 TEST(BraveAdsUrlUtilInternalTest,
+     ShouldNotSupportInternalUrlWithBraveSchemeAndWalletHostNameAndQuery) {
+  // Act & Assert
+  EXPECT_FALSE(ShouldSupportInternalUrl(GURL("chrome://wallet?x=test")));
+}
+
+TEST(BraveAdsUrlUtilInternalTest,
      ShouldSupportInternalUrlWithBraveSchemeAndSyncHostName) {
   // Act & Assert
   EXPECT_TRUE(ShouldSupportInternalUrl(GURL("chrome://sync")));

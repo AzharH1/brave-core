@@ -61,8 +61,8 @@ bool ShouldSupportInternalUrl(const GURL& url) {
   std::string_view url_path = url.path();
 
   if (kAllowedHosts.contains(url_host)) {
-    // Only support the root path for these hosts.
-    return url_path == "/";
+    // Only support the root path for these hosts, without a query.
+    return url_path == "/" && !url.has_query();
   }
 
   if (url_host != kSettingsHostName) {
