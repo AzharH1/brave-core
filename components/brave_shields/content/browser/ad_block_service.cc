@@ -103,25 +103,27 @@ void AdBlockService::SourceProviderObserver::OnFilterSetCreated(
 void AdBlockService::SourceProviderObserver::OnResourcesLoaded(
     AdblockResourceStorageBox storage) {
   if (!filter_set_) {
-    task_runner_->PostTask(FROM_HERE,
-                           base::BindOnce(
-                               [](AdBlockEngine* engine,
-                                  AdblockResourceStorageBox storage) {
-                                 if (engine) {
-                                   engine->UseResources(*storage);
-                                 }
-                               },
-                               adblock_engine_.get(), std::move(storage)));
+    task_runner_->PostTask(
+        FROM_HERE,
+        base::BindOnce(
+            [](AdBlockEngine* engine, AdblockResourceStorageBox storage) {
+              if (engine) {
+                engine->UseResources(*storage);
+              }
+            },
+            adblock_engine_.get(), std::move(storage)));
   } else {
-    task_runner_->PostTask(FROM_HERE, base::BindOnce(
-        [](AdBlockEngine* engine,
-           std::unique_ptr<rust::Box<adblock::FilterSet>> filter_set,
-           AdblockResourceStorageBox storage) {
-          if (engine) {
-            engine->Load(std::move(*filter_set.get()), *storage);
-          }
-        },
-        adblock_engine_.get(), std::move(filter_set_), std::move(storage)));
+    task_runner_->PostTask(
+        FROM_HERE,
+        base::BindOnce(
+            [](AdBlockEngine* engine,
+               std::unique_ptr<rust::Box<adblock::FilterSet>> filter_set,
+               AdblockResourceStorageBox storage) {
+              if (engine) {
+                engine->Load(std::move(*filter_set.get()), *storage);
+              }
+            },
+            adblock_engine_.get(), std::move(filter_set_), std::move(storage)));
   }
 }
 
@@ -413,23 +415,27 @@ void AdBlockService::GetDebugInfoAsync(GetDebugInfoCallback callback) {
 void AdBlockService::DiscardRegex(uint64_t regex_id) {
   // Dispatch to both default & additional engines, ids are unique.
   GetTaskRunner()->PostTask(
-      FROM_HERE, base::BindOnce(&AdBlockEngine::DiscardRegex,
-                                base::Unretained(default_engine_.get()), regex_id));
+      FROM_HERE,
+      base::BindOnce(&AdBlockEngine::DiscardRegex,
+                     base::Unretained(default_engine_.get()), regex_id));
   GetTaskRunner()->PostTask(
       FROM_HERE,
       base::BindOnce(&AdBlockEngine::DiscardRegex,
-                     base::Unretained(additional_filters_engine_.get()), regex_id));
+                     base::Unretained(additional_filters_engine_.get()),
+                     regex_id));
 }
 
 void AdBlockService::SetupDiscardPolicy(
     const adblock::RegexManagerDiscardPolicy& policy) {
   GetTaskRunner()->PostTask(
-      FROM_HERE, base::BindOnce(&AdBlockEngine::SetupDiscardPolicy,
-                                base::Unretained(default_engine_.get()), policy));
+      FROM_HERE,
+      base::BindOnce(&AdBlockEngine::SetupDiscardPolicy,
+                     base::Unretained(default_engine_.get()), policy));
   GetTaskRunner()->PostTask(
       FROM_HERE,
       base::BindOnce(&AdBlockEngine::SetupDiscardPolicy,
-                     base::Unretained(additional_filters_engine_.get()), policy));
+                     base::Unretained(additional_filters_engine_.get()),
+                     policy));
 }
 
 base::SequencedTaskRunner* AdBlockService::GetTaskRunner() {
